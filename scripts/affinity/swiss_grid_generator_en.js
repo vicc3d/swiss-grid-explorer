@@ -1,9 +1,9 @@
 /**
  * name: swiss_grid_generator_en
- * description: Parametric grid generator for Affinity Designer/Publisher/Photo -- columns, rows, margins, gutter, iconic presets, and harmonic ratio mode. Draws into the selected artboard in multi-artboard documents.
- * version: 1.3.0
- * author: Victor Crespo (3dvic.com · github.com/vicc3d)
- * contributors: olliollio (analog digitalagentur) -- artboard targeting and readout-unit support
+ * description: Parametric grid generator for Affinity Designer, Publisher, and Photo. Supports columns, rows, margins, gutter, iconic presets, harmonic ratio mode, artboard targeting, and mm/cm/in/px units.
+ * version: 1.4.0
+ * author: Victor Crespo (3dvic.com, github.com/vicc3d)
+ * contributors: olliollio (analog digitalagentur) for artboard targeting and readout unit support
  */
 'use strict';
 
@@ -12,83 +12,171 @@ const { Dialog, DialogResult } = require('/dialog');
 const { UnitType } = require('/units');
 const { DocumentCommand, CompoundCommandBuilder } = require('/commands');
 
-const VERSION = 'v1.3';
+const VERSION = 'v1.4';
 
 const RATIO_VALUES = [1.618, 1.414, 1.5, 1.333, 1.25, 2];
+
+const UI = {
+  dialogTitle: 'Swiss Grid Explorer',
+  wholeDocument: 'Whole document',
+  artboardFallback: 'Artboard',
+  artboardWarnLines: [
+    'This document uses artboards, but none is currently selected.',
+    'Select the artboard where you want the grid, then run the script again.',
+    'Affinity attaches new guides to the active artboard, so the grid must be built on the selected one.',
+  ],
+  grpTarget: 'Target',
+  lblArtboard: 'Artboard',
+  grpUnits: 'Units',
+  lblReadoutUnit: 'Readout unit',
+  grpGrid: 'Grid',
+  lblColumns: 'Columns',
+  lblRows: 'Rows',
+  lblMargins: 'Margins',
+  lblGutter: 'Gutter',
+  grpGenerate: 'Generate',
+  chkOuterMargins: 'Outer margins',
+  chkInnerGuides: 'Inner guides',
+  chkBaselineGrid: 'Baseline grid',
+  lblBaselineSpacing: 'Baseline spacing',
+  grpPresets: 'Iconic Presets',
+  lblPreset: 'Preset',
+  presetOptions: [
+    'None',
+    'Brockmann  8x8',
+    'Gerstner   6x6',
+    'Vignelli   3x4',
+    'Tschichold 2x3',
+    'Digital 12',
+    'Slides 4x3',
+  ],
+  grpHarmonic: 'Harmonic Mode',
+  chkHarmonicLink: 'Link margin/gutter to ratio',
+  lblRatio: 'Ratio',
+  ratioOptions: [
+    'Phi - Golden (1.618)',
+    'sqrt(2) (1.414)',
+    'Fifth - 3:2 (1.5)',
+    'Fourth - 4:3 (1.333)',
+    'Major third - 5:4 (1.25)',
+    'Octave - 2:1 (2.0)',
+  ],
+  lblBaseUnit: 'Base unit',
+  grpCalculated: 'Calculated Module',
+  lblSize: 'Size',
+  lblModRatio: 'Ratio',
+  lblTotal: 'Total',
+  unitModules: 'modules',
+  errMarginsTooLarge: 'Margins too large',
+};
 
 const doc = Document.current;
 if (!doc) {
   console.log('[Swiss Grid] No document open.');
 } else {
 
-  const dpi    = doc.dpi;
-  const conv   = doc.unitValueConverter;
-  const mmToPx = conv.getConversionFactor(UnitType.Millimetre, UnitType.Pixel);
-  const pxToMm = 1 / mmToPx;
+  const dpi = doc.dpi;
+  const conv = doc.unitValueConverter;
 
-  // ---------------------------------------------------------------------------
-  // Display units. All internal geometry stays in pixels; only the readout
-  // (module size, artboard labels, log) is converted to the chosen unit.
-  // Point is deliberately excluded: getConversionFactor(px, Point) returns 1
-  // here regardless of dpi, which would be misleading. mm / cm / px are exact.
-  // ---------------------------------------------------------------------------
+  // All internal geometry is computed in pixels, while input defaults, rounding
+  // steps, and readouts adapt to the active unit. Point is excluded because
+  // getConversionFactor between Pixel and Point returns 1 regardless of DPI.
   const UNIT_DEFS = [
-    { name: 'mm', type: UnitType.Millimetre, dec: 2 },
-    { name: 'cm', type: UnitType.Centimetre, dec: 3 },
-    { name: 'px', type: UnitType.Pixel,      dec: 0 },
+    {
+      name: 'mm',
+      type: UnitType.Millimetre,
+      sdkName: 'Millimetre',
+      dec: 2,
+      snap: 0.5,
+      defaults: { margin: 12, gutter: 4, baseline: 5, harmBase: 8, minBase: 0.5 },
+    },
+    {
+      name: 'cm',
+      type: UnitType.Centimetre,
+      sdkName: 'Centimetre',
+      dec: 3,
+      snap: 0.05,
+      defaults: { margin: 1.2, gutter: 0.4, baseline: 0.5, harmBase: 0.8, minBase: 0.05 },
+    },
+    {
+      name: 'in',
+      type: UnitType.Inch,
+      sdkName: 'Inch',
+      dec: 3,
+      snap: 0.05,
+      defaults: { margin: 0.5, gutter: 0.15, baseline: 0.2, harmBase: 0.25, minBase: 0.02 },
+    },
+    {
+      name: 'px',
+      type: UnitType.Pixel,
+      sdkName: 'Pixel',
+      dec: 0,
+      snap: 1,
+      defaults: { margin: 48, gutter: 16, baseline: 20, harmBase: 32, minBase: 1 },
+    },
   ];
+
   for (const u of UNIT_DEFS) {
     u.pxTo = conv.getConversionFactor(UnitType.Pixel, u.type);
+    u.toPx = conv.getConversionFactor(u.type, UnitType.Pixel);
+    u.snapPx = u.snap * u.toPx;
   }
-  // Default to the document's own unit when it is one we offer, else mm.
-  let unitDefaultIdx = UNIT_DEFS.findIndex(u => String(u.name) === String(doc.units).toLowerCase().slice(0, 2));
-  if (String(doc.units) === 'Pixel') unitDefaultIdx = UNIT_DEFS.findIndex(u => u.name === 'px');
-  if (unitDefaultIdx < 0) unitDefaultIdx = 0;
 
-  // Active unit -- set from the dropdown; used by every readout below.
+  // Match the document unit directly against the SDK enum or its string name,
+  // falling back to millimetres if the document uses another unit such as points.
+  function detectUnitIndex(docUnits) {
+    if (docUnits != null) {
+      const directIdx = UNIT_DEFS.findIndex(u =>
+        u.type === docUnits ||
+        (u.type && docUnits.value !== undefined && u.type.value === docUnits.value)
+      );
+      if (directIdx >= 0) return directIdx;
+
+      const raw = String(docUnits).trim().toLowerCase();
+      const strIdx = UNIT_DEFS.findIndex(u =>
+        raw === u.name || raw.startsWith(u.sdkName.toLowerCase())
+      );
+      if (strIdx >= 0) return strIdx;
+    }
+    return 0;
+  }
+
+  const unitDefaultIdx = detectUnitIndex(doc.units);
   let U = UNIT_DEFS[unitDefaultIdx];
   function fmt(px) { return (px * U.pxTo).toFixed(U.dec); }
 
-  // The input-field display unit is fixed at creation time -- its `units`
-  // property is read-only, so it cannot follow the dropdown live. We set it
-  // once to the document's own unit, which is what the user works in.
-  const FIELD_UNIT = UNIT_DEFS[unitDefaultIdx].type;
+  // UnitValueEditor display units are fixed at creation time because the SDK
+  // exposes units as read-only. Setting them to the detected document unit lets
+  // users work natively in mm, cm, in, or px, while the readout dropdown can
+  // still switch calculated measurements live.
+  const fieldUnitDef = UNIT_DEFS[unitDefaultIdx];
+  const FIELD_UNIT = fieldUnitDef.type;
+  const STEP_PX = fieldUnitDef.snapPx;
 
-  // ---------------------------------------------------------------------------
-  // Artboard target.
-  //
-  // Guides are placed at ABSOLUTE spread coordinates, but Affinity assigns
-  // ownership of a new guide to whichever artboard currently has UI focus --
-  // and that ownership controls both whether the guide is visible (it only
-  // shows while its owning artboard is selected) and how horizontal guides
-  // are clipped. There is no API to set artboard focus, so a script cannot
-  // target an artboard other than the one the user has selected without
-  // producing guides that render across the wrong artboard and stay hidden.
-  //
-  // Therefore the target is DERIVED from the current selection rather than
-  // chosen from a list: whatever artboard the user has selected (or the one
-  // containing the selected object) is the artboard we draw into, which
-  // guarantees target and owner always coincide.
-  //
-  // Detection notes: node.artboardInterface is non-null on every node, and
-  // node.artboardDescription/artboardSpreadBaseBox describe the node itself,
-  // not its containing artboard -- so neither can be used to identify an
-  // artboard. The reliable test is artboardInterface.isArtboardEnabled.
-  // ---------------------------------------------------------------------------
+  function snapToStep(px) {
+    return Math.round(px / STEP_PX) * STEP_PX;
+  }
+
+  // Guides use absolute spread coordinates, and Affinity assigns guide ownership
+  // to whichever artboard currently has UI focus. Because the SDK cannot change
+  // artboard focus programmatically, we derive the target from the current
+  // selection so guide positions and ownership always match.
+  // Checking artboardInterface.isArtboardEnabled reliably identifies artboard
+  // nodes when walking up from a selected child object.
   function findSelectedArtboard() {
     const sel = doc.selection;
     if (!sel || sel.length === 0) return null;
     for (let i = 0; i < sel.length; i++) {
       let node = null;
       try { node = sel.at(i).node; } catch (e) { continue; }
-      // Walk up from the selected node: the user may have clicked an object
-      // inside an artboard rather than the artboard itself.
       let depth = 0;
       while (node && depth < 12) {
         const ai = node.artboardInterface;
         if (ai && ai.isArtboardEnabled === true) {
           const box = ai.spreadBaseBox;
-          const desc = (ai.description && String(ai.description).trim()) ? String(ai.description).trim() : 'Artboard';
+          const desc = (ai.description && String(ai.description).trim())
+            ? String(ai.description).trim()
+            : UI.artboardFallback;
           return { x: box.x, y: box.y, w: box.width, h: box.height, desc: desc };
         }
         node = node.parent;
@@ -102,23 +190,21 @@ if (!doc) {
   const selectedArtboard = hasArtboards ? findSelectedArtboard() : null;
 
   if (hasArtboards && !selectedArtboard) {
-    const warn = Dialog.create('Swiss Grid Explorer ' + VERSION);
-    warn.initialWidth = 420;
+    const warn = Dialog.create(UI.dialogTitle + ' ' + VERSION);
+    warn.initialWidth = 480;
     const wcol = warn.addColumn();
     const wgrp = wcol.addGroup('');
-    const l1 = wgrp.addStaticText('This document has artboards, but none is selected.', '');
-    l1.isFullWidth = true;
-    const l2 = wgrp.addStaticText('Select the artboard you want the grid on, then run the script again.', '');
-    l2.isFullWidth = true;
-    const l3 = wgrp.addStaticText('(Affinity attaches new guides to the selected artboard, so the grid has to be built on the one you have active.)', '');
-    l3.isFullWidth = true;
+    for (const line of UI.artboardWarnLines) {
+      const item = wgrp.addStaticText('', line);
+      item.isFullWidth = true;
+    }
     warn.runModal();
     console.log('[Swiss Grid] Aborted: document has artboards but none selected.');
     throw new Error('No artboard selected');
   }
 
   const TARGET = selectedArtboard || {
-    x: 0, y: 0, w: doc.widthPixels, h: doc.heightPixels, desc: 'Whole document'
+    x: 0, y: 0, w: doc.widthPixels, h: doc.heightPixels, desc: UI.wholeDocument,
   };
 
   const X = TARGET.x;
@@ -126,8 +212,10 @@ if (!doc) {
   const W = TARGET.w;
   const H = TARGET.h;
 
-  console.log('[Swiss Grid] Target: ' + TARGET.desc + ' -- '
-    + (W * pxToMm).toFixed(1) + 'x' + (H * pxToMm).toFixed(1) + ' mm @ ' + dpi + 'dpi');
+  console.log(
+    '[Swiss Grid] Target: ' + TARGET.desc + ' ('
+    + fmt(W) + 'x' + fmt(H) + ' ' + U.name + ' @ ' + dpi + 'dpi)'
+  );
 
   const PRESETS = [
     null,
@@ -142,78 +230,75 @@ if (!doc) {
   const COL_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32];
   const ROW_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32];
 
-  const dlg = Dialog.create('Swiss Grid Explorer ' + VERSION);
-  dlg.initialWidth = 420;
+  const initMarginPx   = fieldUnitDef.defaults.margin   * fieldUnitDef.toPx;
+  const initGutterPx   = fieldUnitDef.defaults.gutter   * fieldUnitDef.toPx;
+  const initBaselinePx = fieldUnitDef.defaults.baseline * fieldUnitDef.toPx;
+  const initHarmBasePx = fieldUnitDef.defaults.harmBase * fieldUnitDef.toPx;
+  const minBasePx      = fieldUnitDef.defaults.minBase  * fieldUnitDef.toPx;
+
+  // Helper to create unit editors consistently. Reassigning value works around
+  // an Affinity SDK quirk where a null maximum resets the initial value to zero.
+  function createUnitEditor(group, label, initialPx, minPx) {
+    const editor = group.addUnitValueEditor(label, UnitType.Pixel, FIELD_UNIT, initialPx, minPx, null);
+    editor.value = initialPx;
+    try { editor.precision = fieldUnitDef.dec; } catch (e) {}
+    return editor;
+  }
+
+  const dlg = Dialog.create(UI.dialogTitle + ' ' + VERSION);
+  dlg.initialWidth = 620;
+  try { dlg.isResizable = true; } catch (e) {}
 
   const col1 = dlg.addColumn();
-  col1.widthProportion = 1.4;
+  col1.widthProportion = 1;
   const col2 = dlg.addColumn();
   col2.widthProportion = 1;
 
-  // The target isn't selectable here on purpose -- see the note above the
-  // detection code. It's shown read-only so the user can confirm the grid is
-  // going where they expect before committing.
-  const grpTarget = col1.addGroup('Target');
-  const targetText = grpTarget.addStaticText('Artboard', TARGET.desc);
+  // Left column: target confirmation, readout unit, core grid dimensions, and guide toggles.
+  const grpTarget = col1.addGroup(UI.grpTarget);
+  grpTarget.addStaticText(UI.lblArtboard, TARGET.desc);
 
-  // Display-unit picker. Default follows the document's own unit. Changing it
-  // reformats the readouts (module size, log). Input fields keep the document
-  // unit fixed, since their display unit is read-only and cannot follow live.
-  const grpUnits  = col1.addGroup('Units');
-  const unitCombo = grpUnits.addComboBox('Readout unit', UNIT_DEFS.map(u => u.name), unitDefaultIdx);
+  const grpUnits = col1.addGroup(UI.grpUnits);
+  const unitCombo = grpUnits.addComboBox(UI.lblReadoutUnit, UNIT_DEFS.map(u => u.name), unitDefaultIdx);
 
-  const grpGrid   = col1.addGroup('Grid');
-  const colsCombo = grpGrid.addComboBox('Columns', COL_OPTIONS.map(String), COL_OPTIONS.indexOf(8));
-  const rowsCombo = grpGrid.addComboBox('Rows',    ROW_OPTIONS.map(String), ROW_OPTIONS.indexOf(8));
-  const margEdit  = grpGrid.addUnitValueEditor('Margins', UnitType.Pixel, FIELD_UNIT, 12 * mmToPx, 0, null);
-  margEdit.value = 12 * mmToPx; // workaround: Affinity SDK bug resets value to 0 when maxValue is null
-  const guttEdit  = grpGrid.addUnitValueEditor('Gutter',  UnitType.Pixel, FIELD_UNIT,  4 * mmToPx, 0, null);
-  guttEdit.value = 4 * mmToPx; // workaround: same SDK bug
+  const grpGrid   = col1.addGroup(UI.grpGrid);
+  const colsCombo = grpGrid.addComboBox(UI.lblColumns, COL_OPTIONS.map(String), COL_OPTIONS.indexOf(8));
+  const rowsCombo = grpGrid.addComboBox(UI.lblRows,    ROW_OPTIONS.map(String), ROW_OPTIONS.indexOf(8));
+  const margEdit  = createUnitEditor(grpGrid, UI.lblMargins, initMarginPx, 0);
+  const guttEdit  = createUnitEditor(grpGrid, UI.lblGutter,  initGutterPx, 0);
 
-  const grpOpts  = col1.addGroup('Generate');
-  const chkOuter = grpOpts.addCheckBox('Outer margins', true);
-  const chkInner = grpOpts.addCheckBox('Inner guides',  true);
-  const chkBase  = grpOpts.addCheckBox('Baseline grid', false);
-  const baseEdit = grpOpts.addUnitValueEditor('Baseline spacing', UnitType.Pixel, FIELD_UNIT, 5 * mmToPx, 0.5 * mmToPx, null);
-  baseEdit.value = 5 * mmToPx; // workaround: same SDK bug
+  const grpOpts  = col1.addGroup(UI.grpGenerate);
+  const chkOuter = grpOpts.addCheckBox(UI.chkOuterMargins, true);
+  chkOuter.isFullWidth = true;
+  const chkInner = grpOpts.addCheckBox(UI.chkInnerGuides, true);
+  chkInner.isFullWidth = true;
+  const chkBase  = grpOpts.addCheckBox(UI.chkBaselineGrid, false);
+  chkBase.isFullWidth = true;
+  const baseEdit = createUnitEditor(grpOpts, UI.lblBaselineSpacing, initBaselinePx, minBasePx);
   baseEdit.isEnabled = false;
 
-  const grpHarmonic  = col1.addGroup('Harmonic Mode');
-  const chkHarmonic  = grpHarmonic.addCheckBox('Link margin/gutter to a ratio', false);
-  const ratioCombo   = grpHarmonic.addComboBox('Ratio', [
-    'Phi - Golden (1.618)',
-    'sqrt(2) (1.414)',
-    'Fifth - 3:2 (1.5)',
-    'Fourth - 4:3 (1.333)',
-    'Major third - 5:4 (1.25)',
-    'Octave - 2:1 (2.0)',
-  ], 0);
+  // Right column: historical presets, harmonic ratio mode, and calculated module readout.
+  // Making checkboxes full width prevents Affinity from confining them to the narrow
+  // right subcolumn where multi-word labels wrap and clip vertically.
+  const grpPresets  = col2.addGroup(UI.grpPresets);
+  const presetCombo = grpPresets.addComboBox(UI.lblPreset, UI.presetOptions, 0);
+
+  const grpHarmonic = col2.addGroup(UI.grpHarmonic);
+  const chkHarmonic = grpHarmonic.addCheckBox(UI.chkHarmonicLink, false);
+  chkHarmonic.isFullWidth = true;
+  const ratioCombo = grpHarmonic.addComboBox(UI.lblRatio, UI.ratioOptions, 0);
   ratioCombo.isEnabled = false;
-  const harmBaseEdit = grpHarmonic.addUnitValueEditor('Base unit', UnitType.Pixel, FIELD_UNIT, 8 * mmToPx, 0.5 * mmToPx, null);
-  harmBaseEdit.value = 8 * mmToPx; // workaround: same SDK bug -- this was the root cause of Harmonic Mode "doing nothing"
+  const harmBaseEdit = createUnitEditor(grpHarmonic, UI.lblBaseUnit, initHarmBasePx, minBasePx);
   harmBaseEdit.isEnabled = false;
 
-  const grpPresets  = col2.addGroup('Iconic Presets');
-  const presetCombo = grpPresets.addComboBox('Preset', [
-    '- none -',
-    'Brockmann  8x8',
-    'Gerstner   6x6',
-    'Vignelli   3x4',
-    'Tschichold 2x3',
-    'Digital 12',
-    'Slides 4x3',
-  ], 0);
-
-  const grpInfo   = col2.addGroup('Calculated module');
-  const infoSize  = grpInfo.addStaticText('Size',  '-');
-  const infoRatio = grpInfo.addStaticText('Ratio', '-');
-  const infoCnt   = grpInfo.addStaticText('Total', '-');
+  const grpInfo   = col2.addGroup(UI.grpCalculated);
+  const infoSize  = grpInfo.addStaticText(UI.lblSize,     '-');
+  const infoRatio = grpInfo.addStaticText(UI.lblModRatio, '-');
+  const infoCnt   = grpInfo.addStaticText(UI.lblTotal,    '-');
 
   function getCols() { return COL_OPTIONS[colsCombo.selectedIndex]; }
   function getRows() { return ROW_OPTIONS[rowsCombo.selectedIndex]; }
 
-  // Target geometry is fixed for the run (it comes from the selection), so
-  // this only needs to refresh the active display unit.
   function syncUnit() {
     U = UNIT_DEFS[unitCombo.selectedIndex] || UNIT_DEFS[0];
   }
@@ -221,14 +306,14 @@ if (!doc) {
   function updateInfo() {
     const cols = getCols(), rows = getRows();
     const m = margEdit.value, g = guttEdit.value;
-    const modW = (W - 2*m - (cols - 1)*g) / cols;
-    const modH = (H - 2*m - (rows - 1)*g) / rows;
+    const modW = (W - 2 * m - (cols - 1) * g) / cols;
+    const modH = (H - 2 * m - (rows - 1) * g) / rows;
     if (modW > 0 && modH > 0) {
       infoSize.text  = fmt(modW) + ' x ' + fmt(modH) + ' ' + U.name;
       infoRatio.text = (modW / modH).toFixed(3);
-      infoCnt.text   = (cols * rows) + ' modules';
+      infoCnt.text   = (cols * rows) + ' ' + UI.unitModules;
     } else {
-      infoSize.text  = 'Margins too large';
+      infoSize.text  = UI.errMarginsTooLarge;
       infoRatio.text = '-';
       infoCnt.text   = '-';
     }
@@ -237,12 +322,12 @@ if (!doc) {
   function buildCmds() {
     const cols = getCols(), rows = getRows();
     const m = margEdit.value, g = guttEdit.value;
-    const modW = (W - 2*m - (cols - 1)*g) / cols;
-    const modH = (H - 2*m - (rows - 1)*g) / rows;
+    const modW = (W - 2 * m - (cols - 1) * g) / cols;
+    const modH = (H - 2 * m - (rows - 1) * g) / rows;
     if (modW <= 0 || modH <= 0) return null;
 
-    // All guide coordinates are in document space, so every position is
-    // offset by the frame origin (X for vertical guides, Y for horizontal).
+    // Guide coordinates live in document space, so each position is offset by
+    // the target frame origin (X for vertical guides, Y for horizontal guides).
     const cmds = [];
     if (chkOuter.value) {
       cmds.push(DocumentCommand.createAddGuide(false, X + m));
@@ -272,36 +357,33 @@ if (!doc) {
     return cmds;
   }
 
-  // Holds margin/gutter from just before harmonic mode was switched on, so
-  // switching it back off can restore them instead of leaving the
-  // harmonic-derived numbers in place permanently.
+  // Remembers manual margin and gutter values before harmonic mode is enabled,
+  // so turning it back off restores the previous manual settings.
   let lastHarmonicOn = false;
   let preHarmonicSnapshot = null;
+  let applyingPreset = false;
 
-  // Derives margin, gutter and (optionally) baseline spacing from a single
-  // base value and a master ratio, the same modular-scale logic used by the
-  // web app's harmonic mode: gutter = base, margin = base x ratio, baseline
-  // = base / ratio. Margin/gutter fields are locked (read-only) while this
-  // is on, since their value is computed rather than entered by hand.
+  // Derives margin, gutter, and optional baseline spacing from a base unit and
+  // a master ratio, matching the web app: gutter equals base, margin equals
+  // base times ratio, and baseline equals base divided by ratio.
   function applyHarmonic() {
     const on = chkHarmonic.value;
 
     if (on && !lastHarmonicOn) {
       preHarmonicSnapshot = { margin: margEdit.value, gutter: guttEdit.value };
     } else if (!on && lastHarmonicOn) {
-      // Just turned off. If an iconic preset caused this (it sets its own
-      // deliberate margin/gutter), that value wins -- don't clobber it with
-      // the older manual snapshot.
+      // If a preset turned harmonic mode off, keep the preset's own values.
       if (preHarmonicSnapshot && !applyingPreset) {
-        const halfMm = 0.5 * mmToPx;
         const cols = getCols(), rows = getRows();
-        const fits = (m, g) => (W - 2*m - (cols-1)*g)/cols > 0 && (H - 2*m - (rows-1)*g)/rows > 0;
-        let m = preHarmonicSnapshot.margin, g = preHarmonicSnapshot.gutter, attempts = 0;
-        // Cols/rows/frame size may have changed while harmonic mode was on --
-        // revalidate the restored values still produce a fitting grid.
+        const fits = (m, g) =>
+          (W - 2 * m - (cols - 1) * g) / cols > 0 &&
+          (H - 2 * m - (rows - 1) * g) / rows > 0;
+        let m = preHarmonicSnapshot.margin;
+        let g = preHarmonicSnapshot.gutter;
+        let attempts = 0;
         while (!fits(m, g) && attempts < 30) {
-          m = Math.round(m * 0.8 / halfMm) * halfMm;
-          g = Math.max(halfMm, Math.round(g * 0.8 / halfMm) * halfMm);
+          m = snapToStep(m * 0.8);
+          g = Math.max(STEP_PX, snapToStep(g * 0.8));
           attempts++;
         }
         margEdit.value = m;
@@ -313,38 +395,37 @@ if (!doc) {
 
     ratioCombo.isEnabled   = on;
     harmBaseEdit.isEnabled = on;
-    margEdit.isEnabled = !on;
-    guttEdit.isEnabled = !on;
-    baseEdit.isEnabled = chkBase.value && !on;
+    margEdit.isEnabled     = !on;
+    guttEdit.isEnabled     = !on;
+    baseEdit.isEnabled     = chkBase.value && !on;
     if (!on) return;
 
-    const halfMm = 0.5 * mmToPx;
     const cols = getCols(), rows = getRows();
     const r = RATIO_VALUES[ratioCombo.selectedIndex];
-    const fits = (m, g) => (W - 2*m - (cols-1)*g)/cols > 0 && (H - 2*m - (rows-1)*g)/rows > 0;
+    const fits = (m, g) =>
+      (W - 2 * m - (cols - 1) * g) / cols > 0 &&
+      (H - 2 * m - (rows - 1) * g) / rows > 0;
 
     let base = harmBaseEdit.value;
-    let m = Math.round((base * r) / halfMm) * halfMm;
-    let g = Math.max(halfMm, Math.round(base / halfMm) * halfMm);
+    let m = snapToStep(base * r);
+    let g = Math.max(STEP_PX, snapToStep(base));
     let attempts = 0;
     while (!fits(m, g) && attempts < 30) {
       base *= 0.85;
-      m = Math.round((base * r) / halfMm) * halfMm;
-      g = Math.max(halfMm, Math.round(base / halfMm) * halfMm);
+      m = snapToStep(base * r);
+      g = Math.max(STEP_PX, snapToStep(base));
       attempts++;
     }
 
     margEdit.value = m;
     guttEdit.value = g;
     if (chkBase.value) {
-      baseEdit.value = Math.max(halfMm, Math.round((base / r) / halfMm) * halfMm);
+      baseEdit.value = Math.max(minBasePx, snapToStep(base / r));
     }
   }
 
-  // Fingerprint of every input that actually changes guide geometry. The
-  // readout unit is deliberately NOT included: changing it only reformats
-  // text, so there's no reason to tear down and rebuild the preview (which
-  // can be several hundred guide commands at 32x32 with a baseline grid).
+  // Tracks inputs that affect guide geometry. Switching the readout unit only
+  // changes formatted text, so we skip rebuilding preview guides in that case.
   let lastGeomKey = null;
   function geomKey() {
     return [
@@ -357,11 +438,11 @@ if (!doc) {
 
   function runPreview() {
     syncUnit();
-    applyHarmonic(); // may rewrite margin/gutter, so read the key after it
+    applyHarmonic();
 
     const key = geomKey();
     if (key === lastGeomKey) {
-      updateInfo(); // unit-only change: refresh the readout, keep the preview
+      updateInfo();
       return;
     }
     lastGeomKey = key;
@@ -377,19 +458,18 @@ if (!doc) {
 
   function applyPreset(idx) {
     if (idx === 0) return;
-    const p      = PRESETS[idx];
+    const p = PRESETS[idx];
     const minDim = Math.min(W, H);
-    const halfMm = 0.5 * mmToPx;
-    let m = Math.round((minDim * p.marginR) / halfMm) * halfMm;
-    let g = Math.max(halfMm, Math.round((minDim * p.gutterR) / halfMm) * halfMm);
+    let m = snapToStep(minDim * p.marginR);
+    let g = Math.max(STEP_PX, snapToStep(minDim * p.gutterR));
     for (let i = 0; i < 20; i++) {
-      if ((W - 2*m - (p.cols - 1)*g) / p.cols > 0 &&
-          (H - 2*m - (p.rows - 1)*g) / p.rows > 0) break;
-      m = Math.round(m * 0.8 / halfMm) * halfMm;
-      g = Math.max(halfMm, Math.round(g * 0.8 / halfMm) * halfMm);
+      if ((W - 2 * m - (p.cols - 1) * g) / p.cols > 0 &&
+          (H - 2 * m - (p.rows - 1) * g) / p.rows > 0) break;
+      m = snapToStep(m * 0.8);
+      g = Math.max(STEP_PX, snapToStep(g * 0.8));
     }
-    // An iconic preset is a deliberate manual choice of margin/gutter
-    // character, so it takes precedence over harmonic mode for this run.
+    // Selecting an iconic preset applies deliberate historical proportions,
+    // so it turns off harmonic mode for this selection.
     chkHarmonic.value = false;
     const ci = COL_OPTIONS.indexOf(p.cols);
     const ri = ROW_OPTIONS.indexOf(p.rows);
@@ -398,8 +478,6 @@ if (!doc) {
     margEdit.value = m;
     guttEdit.value = g;
   }
-
-  let applyingPreset = false;
 
   chkBase.onValueChangedHandler = () => {
     baseEdit.isEnabled = chkBase.value && !chkHarmonic.value;
@@ -420,7 +498,11 @@ if (!doc) {
 
   runPreview();
 
-  if (dlg.runModal() === DialogResult.Ok) {
+  const modalResult = dlg.runModal();
+  const accepted = modalResult === DialogResult.Ok ||
+    (modalResult && DialogResult.Ok && modalResult.value !== undefined && modalResult.value === DialogResult.Ok.value);
+
+  if (accepted) {
     syncUnit();
     doc.clearPreviews();
     const cmds = buildCmds();
@@ -430,10 +512,13 @@ if (!doc) {
       doc.executeCommand(builder.createCommand());
       const cols = getCols(), rows = getRows();
       const m = margEdit.value, g = guttEdit.value;
-      const modW = fmt((W - 2*m - (cols-1)*g) / cols);
-      const modH = fmt((H - 2*m - (rows-1)*g) / rows);
-      const tgt = ' | ' + TARGET.desc;
-      console.log('[Swiss Grid] OK ' + cmds.length + ' guides | ' + cols + 'x' + rows + ' | module ' + modW + 'x' + modH + ' ' + U.name + tgt);
+      const modW = fmt((W - 2 * m - (cols - 1) * g) / cols);
+      const modH = fmt((H - 2 * m - (rows - 1) * g) / rows);
+      console.log(
+        '[Swiss Grid] OK ' + cmds.length + ' guides | '
+        + cols + 'x' + rows + ' | module ' + modW + 'x' + modH + ' ' + U.name
+        + ' | ' + TARGET.desc
+      );
     }
   } else {
     doc.clearPreviews();

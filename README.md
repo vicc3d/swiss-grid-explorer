@@ -17,7 +17,7 @@ Available as a **web app**, an **Adobe Illustrator script**, and an **Affinity s
 | Affinity (English) | `scripts/affinity/swiss_grid_generator_en.js` | Affinity (April 2026+) with MCP |
 | Affinity (Español) | `scripts/affinity/swiss_grid_generator_es.js` | Affinity (April 2026+) with MCP |
 
-**Current versions:** Web app `v1.3` · Illustrator `v1.2` · Affinity `v1.3` · Harmonic Scale snap (Affinity) `v1.0`
+**Current versions:** Web app `v1.3` · Illustrator `v1.2` · Affinity `v1.4` · Harmonic Scale snap (Affinity) `v1.0`
 
 ---
 
@@ -89,7 +89,7 @@ Two versions available: same functionality, different interface language.
 - 6 iconic presets that adapt proportionally to any page size
 - **Harmonic mode (v1.2):** lock margin and gutter (and the baseline grid, if enabled) to a base value and a master ratio (Phi, √2, 3:2, 4:3, 5:4, or 2:1)
 - **Artboard support (v1.3):** in a multi-artboard document, the grid is built into the artboard you have selected
-- **Readout unit (v1.3):** display calculated values in mm, cm or px, independently of the document unit
+- **Units & readout (v1.4):** native input and readout support for mm, cm, in, and px, matching the document unit automatically with live readout switching
 - Single undo step for the entire grid (`CompoundCommandBuilder`)
 - Optional baseline grid
 
@@ -153,8 +153,8 @@ swiss-grid-explorer/
     ├── illustrator/
     │   └── swiss_grid_explorer.jsx               ← Illustrator script (v1.2)
     └── affinity/
-        ├── swiss_grid_generator_en.js            ← Affinity script, English (v1.3)
-        ├── swiss_grid_generator_es.js            ← Affinity script, Español (v1.3)
+        ├── swiss_grid_generator_en.js            ← Affinity script, English (v1.4)
+        ├── swiss_grid_generator_es.js            ← Affinity script, Español (v1.4)
         ├── harmonic_scale_snap_en.js             ← Companion: snap font size, English (v1.0)
         └── harmonic_scale_snap_es.js             ← Companion: snap font size, Español (v1.0)
 ```
